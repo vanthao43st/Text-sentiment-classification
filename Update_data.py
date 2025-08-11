@@ -1,34 +1,46 @@
 import pandas as pd
+import csv
+import os
 from supabase import create_client, Client
 from datetime import datetime
-import os
 from typing import List, Dict
 
 # Cấu hình Supabase
-SUPABASE_URL = "https://mnbywpjlsjcsnflkevsc.supabase.co"  # Thay bằng URL Supabase của bạn
-SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1uYnl3cGpsc2pjc25mbGtldnNjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTMwNjA5MjYsImV4cCI6MjA2ODYzNjkyNn0.R7QjM-BROgMGpjt2MhYWDMypmV1yhRaA01AJLILry54"  # Thay bằng anon key của bạn
-TABLE_NAME = "labeled_comments"  # Thay bằng tên table của bạn
+SUPABASE_URL = "https://ivudxauceczedsybofbv.supabase.co"
+SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml2dWR4YXVjZWN6ZWRzeWJvZmJ2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTA1ODExMzYsImV4cCI6MjA2NjE1NzEzNn0.J77a6NN7rP69nRTQvnD3nDucRXWMPSe1BDX__MJ2I6Q"
+TABLE_NAME = "labeled_comments"
 
 def create_supabase_client() -> Client:
     """Tạo Supabase client"""
     return create_client(SUPABASE_URL, SUPABASE_KEY)
 
 def fetch_new_data_from_supabase(supabase: Client) -> List[Dict]:
-    """Lấy dữ liệu mới từ Supabase (is_used_for_training = False)"""
+    """Lấy toàn bộ dữ liệu mới từ Supabase (is_used_for_training = False)"""
     try:
         print("Đang truy vấn dữ liệu mới từ Supabase...")
-        
-        # Truy vấn dữ liệu với điều kiện is_used_for_training = False
-        result = supabase.table(TABLE_NAME)\
-            .select("comment_text, sentiment_label")\
-            .eq("is_used_for_training", False)\
-            .execute()
-        
-        if result.data:
-            print(f"Đã tìm thấy {len(result.data)} records mới")
-            return result.data
+        all_records = []
+        offset = 0
+        limit = 1000  # Kéo 1000 bản ghi mỗi lần để tránh timeout
+
+        while True:
+            result = supabase.table(TABLE_NAME)\
+                .select("comment_text, sentiment_label, id")\
+                .eq("is_used_for_training", False)\
+                .range(offset, offset + limit - 1)\
+                .execute()
+            
+            if not result.data:
+                break
+            
+            all_records.extend(result.data)
+            offset += limit
+            print(f"🔄 Đã lấy {len(all_records)} records...")
+
+        if all_records:
+            print(f"✅ Đã tìm thấy {len(all_records)} records mới")
+            return all_records
         else:
-            print("Không có dữ liệu mới nào")
+            print("🤷‍♂️ Không có dữ liệu mới nào")
             return []
             
     except Exception as e:
@@ -45,23 +57,49 @@ def convert_to_dataframe(records: List[Dict]) -> pd.DataFrame:
     # Đảm bảo chỉ có 2 cột cần thiết
     df = df[['comment_text', 'sentiment_label']]
     
-    # Xử lý dữ liệu null
-    df['comment_text'] = df['comment_text'].fillna('')
-    df['sentiment_label'] = df['sentiment_label'].fillna('')
+    # Debug: In kiểu dữ liệu của các cột
+    print("🔍 Kiểu dữ liệu trước khi xử lý:")
+    print(df.dtypes)
+    
+    # Ép kiểu thành chuỗi trước khi xử lý
+    df['comment_text'] = df['comment_text'].astype(str).fillna('')
+    df['sentiment_label'] = df['sentiment_label'].astype(str).fillna('')
+    
+    # Xử lý ký tự đặc biệt
+    df['comment_text'] = df['comment_text'].str.replace(',', ';').str.replace('\n', ' ')
+    df['sentiment_label'] = df['sentiment_label'].str.replace(',', ';').str.replace('\n', ' ')
+    
+    # Debug: In vài dòng dữ liệu để kiểm tra
+    print("🔍 Dữ liệu mẫu sau khi xử lý:")
+    print(df.head(5))
     
     print(f"Đã tạo DataFrame với {len(df)} records")
     return df
 
+def ensure_newline_at_end(file_path: str) -> None:
+    """Đảm bảo file kết thúc bằng một dòng mới"""
+    if not os.path.exists(file_path):
+        return  # File chưa tồn tại, không cần kiểm tra
+    
+    with open(file_path, 'rb+') as f:
+        f.seek(-1, os.SEEK_END)  # Di chuyển đến ký tự cuối cùng
+        last_char = f.read(1)    # Đọc ký tự cuối
+        if last_char != b'\n':   # Nếu không phải dòng mới
+            f.write(b'\n')        # Thêm dòng mới
+
 def append_to_csv(df: pd.DataFrame, csv_file_path: str) -> None:
-    """Append DataFrame vào file CSV hiện có"""
+    """Append DataFrame vào file CSV hiện có, đảm bảo thêm dòng mới"""
     try:
         # Tạo thư mục nếu chưa tồn tại
         os.makedirs(os.path.dirname(csv_file_path), exist_ok=True)
         
+        # Đảm bảo file kết thúc bằng dòng mới
+        ensure_newline_at_end(csv_file_path)
+        
         # Kiểm tra file có tồn tại không
         if os.path.exists(csv_file_path):
             # Đọc file hiện có để kiểm tra structure
-            existing_df = pd.read_csv(csv_file_path)
+            existing_df = pd.read_csv(csv_file_path, quoting=csv.QUOTE_ALL, encoding='utf-8')
             print(f"📄 File hiện có: {len(existing_df)} records")
             
             # Kiểm tra cột có khớp không
@@ -70,14 +108,24 @@ def append_to_csv(df: pd.DataFrame, csv_file_path: str) -> None:
                 print(f"File hiện có: {list(existing_df.columns)}")
                 print(f"Dữ liệu mới: {list(df.columns)}")
             
-            # Append vào file hiện có (mode='a', header=False)
-            df.to_csv(csv_file_path, mode='a', header=False, index=False, encoding='utf-8')
+            # Append vào file hiện có với quoting
+            df.to_csv(csv_file_path, 
+                      mode='a', 
+                      header=False, 
+                      index=False, 
+                      encoding='utf-8', 
+                      quoting=csv.QUOTE_ALL, 
+                      escapechar='\\')
             print(f"✅ Đã bổ sung {len(df)} records vào file hiện có: {csv_file_path}")
             print(f"📊 Tổng cộng: {len(existing_df) + len(df)} records")
             
         else:
             # File chưa tồn tại, tạo mới với header
-            df.to_csv(csv_file_path, index=False, encoding='utf-8')
+            df.to_csv(csv_file_path, 
+                      index=False, 
+                      encoding='utf-8', 
+                      quoting=csv.QUOTE_ALL, 
+                      escapechar='\\')
             print(f"✅ Đã tạo file mới với {len(df)} records: {csv_file_path}")
         
     except Exception as e:
@@ -85,45 +133,36 @@ def append_to_csv(df: pd.DataFrame, csv_file_path: str) -> None:
         raise e
 
 def update_training_status(supabase: Client, records: List[Dict]) -> None:
-    """Cập nhật trạng thái is_used_for_training = True cho các records đã export"""
+    """Cập nhật trạng thái is_used_for_training = True cho tất cả records đã export"""
     if not records:
         return
     
     try:
         print("Đang cập nhật trạng thái training cho dữ liệu đã export...")
         
-        # Lấy tất cả records để có ID
-        all_records = supabase.table(TABLE_NAME)\
-            .select("id, comment_text, sentiment_label")\
-            .eq("is_used_for_training", False)\
+        # Tạo danh sách ID từ records
+        ids_to_update = [record['id'] for record in records if 'id' in record]
+        
+        if not ids_to_update:
+            print("⚠️ Không tìm thấy ID nào để cập nhật!")
+            return
+        
+        # Cập nhật tất cả ID trong một lần
+        result = supabase.table(TABLE_NAME)\
+            .update({"is_used_for_training": True})\
+            .in_("id", ids_to_update)\
             .execute()
         
-        if all_records.data:
-            # Tạo danh sách ID để update
-            ids_to_update = [record['id'] for record in all_records.data]
-            
-            # Update theo batch để tránh timeout
-            batch_size = 1000
-            total_updated = 0
-            
-            for i in range(0, len(ids_to_update), batch_size):
-                batch_ids = ids_to_update[i:i + batch_size]
-                
-                # Update is_used_for_training = True
-                result = supabase.table(TABLE_NAME)\
-                    .update({"is_used_for_training": True})\
-                    .in_("id", batch_ids)\
-                    .execute()
-                
-                if result.data:
-                    total_updated += len(batch_ids)
-                    print(f"✅ Đã cập nhật {total_updated}/{len(ids_to_update)} records")
-            
-            print(f"🎉 Hoàn thành cập nhật trạng thái cho {total_updated} records!")
+        if result.data:
+            print(f"✅ Đã cập nhật {len(ids_to_update)} records")
+        else:
+            print("⚠️ Không có bản ghi nào được cập nhật!")
+        
+        print(f"🎉 Hoàn thành cập nhật trạng thái cho {len(ids_to_update)} records!")
         
     except Exception as e:
         print(f"❌ Lỗi khi cập nhật trạng thái: {str(e)}")
-        # Không raise exception ở đây vì file CSV đã được tạo thành công
+        # Không raise exception để tránh làm gián đoạn nếu file CSV đã lưu thành công
 
 def append_new_data_to_csv(csv_file_path: str, update_status: bool = True) -> None:
     """Function chính để append dữ liệu mới từ Supabase vào CSV hiện có"""
@@ -158,15 +197,15 @@ def append_new_data_to_csv(csv_file_path: str, update_status: bool = True) -> No
 def main():
     """Function main"""
     try:
-        # Đường dẫn đến file CSV hiện có của bạn
-        csv_file_path = "./Dataset/Text_Emotion.csv"  # Sử dụng file CSV cũ
+        # Đường dẫn đến file CSV hiện có
+        csv_file_path = "./Dataset/Text_Emotion.csv"
         
         print(f"📁 File target: {csv_file_path}")
         
         # Append dữ liệu mới vào file hiện có
         append_new_data_to_csv(
             csv_file_path=csv_file_path, 
-            update_status=True  # Set False nếu không muốn cập nhật trạng thái
+            update_status=True
         )
         
     except Exception as e:
