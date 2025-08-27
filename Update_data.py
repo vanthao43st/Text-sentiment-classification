@@ -1,6 +1,7 @@
 import pandas as pd
 import csv
 import os
+import re
 from supabase import create_client, Client
 from datetime import datetime
 from typing import List, Dict
@@ -15,23 +16,25 @@ def create_supabase_client() -> Client:
     return create_client(SUPABASE_URL, SUPABASE_KEY)
 
 def fetch_new_data_from_supabase(supabase: Client) -> List[Dict]:
-    """Lấy toàn bộ dữ liệu mới từ Supabase (is_used_for_training = False)"""
+    """Lấy toàn bộ dữ liệu mới từ Supabase (is_used_for_training = False) theo batch 5000"""
     try:
         print("Đang truy vấn dữ liệu mới từ Supabase...")
         all_records = []
         offset = 0
-        limit = 1000  # Kéo 1000 bản ghi mỗi lần để tránh timeout
+        limit = 5000  # 🔥 lấy 5000 bản ghi mỗi lần
 
         while True:
-            result = supabase.table(TABLE_NAME)\
-                .select("comment_text, sentiment_label, id")\
-                .eq("is_used_for_training", False)\
-                .range(offset, offset + limit - 1)\
+            result = (
+                supabase.table(TABLE_NAME)
+                .select("comment_text, sentiment_label, id")
+                .eq("is_used_for_training", False)
+                .range(offset, offset + limit - 1)
                 .execute()
-            
-            if not result.data:
+            )
+
+            if not getattr(result, "data", None):
                 break
-            
+
             all_records.extend(result.data)
             offset += limit
             print(f"🔄 Đã lấy {len(all_records)} records...")
@@ -42,7 +45,7 @@ def fetch_new_data_from_supabase(supabase: Client) -> List[Dict]:
         else:
             print("🤷‍♂️ Không có dữ liệu mới nào")
             return []
-            
+
     except Exception as e:
         print(f"❌ Lỗi khi truy vấn dữ liệu: {str(e)}")
         raise e
@@ -51,145 +54,154 @@ def convert_to_dataframe(records: List[Dict]) -> pd.DataFrame:
     """Chuyển đổi dữ liệu thành DataFrame"""
     if not records:
         return pd.DataFrame(columns=['comment_text', 'sentiment_label'])
-    
+
     df = pd.DataFrame(records)
-    
-    # Đảm bảo chỉ có 2 cột cần thiết
     df = df[['comment_text', 'sentiment_label']]
-    
-    # Debug: In kiểu dữ liệu của các cột
+
     print("🔍 Kiểu dữ liệu trước khi xử lý:")
     print(df.dtypes)
-    
-    # Ép kiểu thành chuỗi trước khi xử lý
+
     df['comment_text'] = df['comment_text'].astype(str).fillna('')
     df['sentiment_label'] = df['sentiment_label'].astype(str).fillna('')
-    
+
     # Xử lý ký tự đặc biệt
-    df['comment_text'] = df['comment_text'].str.replace(',', ';').str.replace('\n', ' ')
-    df['sentiment_label'] = df['sentiment_label'].str.replace(',', ';').str.replace('\n', ' ')
-    
-    # Debug: In vài dòng dữ liệu để kiểm tra
+    df['comment_text'] = df['comment_text'].str.replace(',', ';').str.replace('\n', ' ', regex=False)
+    df['sentiment_label'] = df['sentiment_label'].str.replace(',', ';').str.replace('\n', ' ', regex=False)
+
     print("🔍 Dữ liệu mẫu sau khi xử lý:")
     print(df.head(5))
-    
+
     print(f"Đã tạo DataFrame với {len(df)} records")
     return df
 
-def ensure_newline_at_end(file_path: str) -> None:
-    """Đảm bảo file kết thúc bằng một dòng mới"""
-    if not os.path.exists(file_path):
-        return  # File chưa tồn tại, không cần kiểm tra
-    
-    with open(file_path, 'rb+') as f:
-        f.seek(-1, os.SEEK_END)  # Di chuyển đến ký tự cuối cùng
-        last_char = f.read(1)    # Đọc ký tự cuối
-        if last_char != b'\n':   # Nếu không phải dòng mới
-            f.write(b'\n')        # Thêm dòng mới
+def get_next_csv_path(base_file_path: str) -> str:
+    """
+    Sinh đường dẫn file CSV kế tiếp theo quy tắc:
+    - Nếu chưa có file base (vd: Text_Emotion.csv) và chưa có file hậu tố: tạo file base.
+    - Nếu đã có base: tạo _1 (vd: Text_Emotion_1.csv).
+    - Nếu đã có các file _k: tạo _{k+1}.
+    """
+    base_dir = os.path.dirname(base_file_path)
+    base_dir = base_dir if base_dir else "."
+    base_name = os.path.basename(base_file_path)
+    stem, ext = os.path.splitext(base_name)
 
-def append_to_csv(df: pd.DataFrame, csv_file_path: str) -> None:
-    """Append DataFrame vào file CSV hiện có, đảm bảo thêm dòng mới"""
+    # Liệt kê các file cùng thư mục, cùng stem, cùng ext
     try:
-        # Tạo thư mục nếu chưa tồn tại
-        os.makedirs(os.path.dirname(csv_file_path), exist_ok=True)
-        
-        # Đảm bảo file kết thúc bằng dòng mới
-        ensure_newline_at_end(csv_file_path)
-        
-        # Kiểm tra file có tồn tại không
-        if os.path.exists(csv_file_path):
-            # Đọc file hiện có để kiểm tra structure
-            existing_df = pd.read_csv(csv_file_path, quoting=csv.QUOTE_ALL, encoding='utf-8')
-            print(f"📄 File hiện có: {len(existing_df)} records")
-            
-            # Kiểm tra cột có khớp không
-            if list(existing_df.columns) != list(df.columns):
-                print(f"⚠️ Cảnh báo: Cột không khớp!")
-                print(f"File hiện có: {list(existing_df.columns)}")
-                print(f"Dữ liệu mới: {list(df.columns)}")
-            
-            # Append vào file hiện có với quoting
-            df.to_csv(csv_file_path, 
-                      mode='a', 
-                      header=False, 
-                      index=False, 
-                      encoding='utf-8', 
-                      quoting=csv.QUOTE_ALL, 
-                      escapechar='\\')
-            print(f"✅ Đã bổ sung {len(df)} records vào file hiện có: {csv_file_path}")
-            print(f"📊 Tổng cộng: {len(existing_df) + len(df)} records")
-            
-        else:
-            # File chưa tồn tại, tạo mới với header
-            df.to_csv(csv_file_path, 
-                      index=False, 
-                      encoding='utf-8', 
-                      quoting=csv.QUOTE_ALL, 
-                      escapechar='\\')
-            print(f"✅ Đã tạo file mới với {len(df)} records: {csv_file_path}")
-        
+        names = os.listdir(base_dir)
+    except FileNotFoundError:
+        os.makedirs(base_dir, exist_ok=True)
+        names = []
+
+    pattern = re.compile(rf"^{re.escape(stem)}(?:_(\d+))?{re.escape(ext)}$")
+    max_suffix = -1
+    has_base = False
+
+    for fname in names:
+        m = pattern.match(fname)
+        if m:
+            if m.group(1) is None:
+                # File base tồn tại (không có hậu tố)
+                has_base = True
+            else:
+                max_suffix = max(max_suffix, int(m.group(1)))
+
+    if not has_base and max_suffix == -1:
+        # Chưa có gì: tạo file base
+        next_name = f"{stem}{ext}"
+    else:
+        # Đã có base hoặc đã có hậu tố: tạo hậu tố kế tiếp
+        next_suffix = max_suffix + 1 if max_suffix >= 0 else 1
+        next_name = f"{stem}_{next_suffix}{ext}"
+
+    next_path = os.path.join(base_dir, next_name)
+    print(f"🧾 File đầu ra kế tiếp: {next_path}")
+    return next_path
+
+def save_df_to_new_csv(df: pd.DataFrame, base_csv_path: str) -> str:
+    """Lưu DataFrame vào một file CSV mới với tên tăng dần; trả về đường dẫn file đã lưu."""
+    try:
+        os.makedirs(os.path.dirname(base_csv_path), exist_ok=True)
+        target_path = get_next_csv_path(base_csv_path)
+
+        # Ghi file mới với header
+        df.to_csv(
+            target_path,
+            index=False,
+            encoding='utf-8',
+            quoting=csv.QUOTE_ALL,
+            escapechar='\\'
+        )
+        print(f"✅ Đã tạo file mới với {len(df)} records: {target_path}")
+        return target_path
     except Exception as e:
         print(f"❌ Lỗi khi lưu file CSV: {str(e)}")
         raise e
 
-def update_training_status(supabase: Client, records: List[Dict]) -> None:
-    """Cập nhật trạng thái is_used_for_training = True cho tất cả records đã export"""
+def update_training_status(supabase: Client, records: List[Dict], batch_size: int = 5000) -> None:
+    """
+    Cập nhật trạng thái is_used_for_training = True cho tất cả records đã export, theo batch 5000.
+    Lưu ý: nếu RLS bật và bạn dùng anon key, cần policy UPDATE phù hợp, hoặc dùng service_role key ở server-side.
+    """
     if not records:
+        print("⚠️ Không có records để cập nhật.")
         return
-    
+
     try:
         print("Đang cập nhật trạng thái training cho dữ liệu đã export...")
-        
-        # Tạo danh sách ID từ records
         ids_to_update = [record['id'] for record in records if 'id' in record]
-        
+
         if not ids_to_update:
             print("⚠️ Không tìm thấy ID nào để cập nhật!")
             return
-        
-        # Cập nhật tất cả ID trong một lần
-        result = supabase.table(TABLE_NAME)\
-            .update({"is_used_for_training": True})\
-            .in_("id", ids_to_update)\
-            .execute()
-        
-        if result.data:
-            print(f"✅ Đã cập nhật {len(ids_to_update)} records")
-        else:
-            print("⚠️ Không có bản ghi nào được cập nhật!")
-        
-        print(f"🎉 Hoàn thành cập nhật trạng thái cho {len(ids_to_update)} records!")
-        
+
+        updated_total = 0
+        for i in range(0, len(ids_to_update), batch_size):
+            batch_ids = ids_to_update[i:i+batch_size]
+            # yêu cầu trả về representation để đếm số cập nhật
+            result = (
+                supabase.table(TABLE_NAME)
+                .update({"is_used_for_training": True})
+                .in_("id", batch_ids)
+                .select("id,is_used_for_training")
+                .execute()
+            )
+
+            updated = len(result.data) if getattr(result, "data", None) else 0
+            updated_total += updated
+            print(f"✅ Batch {i//batch_size+1}: cập nhật {updated}/{len(batch_ids)}")
+
+        print(f"🎉 Hoàn thành cập nhật trạng thái cho {updated_total}/{len(ids_to_update)} records!")
+
     except Exception as e:
         print(f"❌ Lỗi khi cập nhật trạng thái: {str(e)}")
-        # Không raise exception để tránh làm gián đoạn nếu file CSV đã lưu thành công
+        # Không raise để tránh gián đoạn nếu file CSV đã lưu thành công
 
-def append_new_data_to_csv(csv_file_path: str, update_status: bool = True) -> None:
-    """Function chính để append dữ liệu mới từ Supabase vào CSV hiện có"""
+def export_new_data_to_new_csv(base_csv_path: str, update_status: bool = True) -> None:
+    """
+    Luồng chính mới:
+    - Lấy dữ liệu mới từ Supabase
+    - Chuyển sang DataFrame
+    - Lưu vào MỘT FILE CSV MỚI (tên tăng dần)
+    - (Tuỳ chọn) Cập nhật is_used_for_training = True theo batch 5000
+    """
     try:
-        # Tạo Supabase client
         print("Đang kết nối đến Supabase...")
         supabase = create_supabase_client()
-        
-        # Lấy dữ liệu mới
+
         records = fetch_new_data_from_supabase(supabase)
-        
         if not records:
-            print("🤷‍♂️ Không có dữ liệu mới để append!")
+            print("🤷‍♂️ Không có dữ liệu mới để export!")
             return
-        
-        # Chuyển đổi thành DataFrame
+
         df = convert_to_dataframe(records)
-        
-        # Append vào CSV hiện có
-        append_to_csv(df, csv_file_path)
-        
-        # Cập nhật trạng thái training (tùy chọn)
+        saved_path = save_df_to_new_csv(df, base_csv_path)
+
         if update_status:
-            update_training_status(supabase, records)
-        
-        print(f"🎉 Hoàn thành! Đã append {len(df)} records mới vào file CSV hiện có!")
-        
+            update_training_status(supabase, records, batch_size=5000)
+
+        print(f"🎉 Hoàn thành! Đã lưu {len(df)} records vào file mới: {saved_path}")
+
     except Exception as e:
         print(f"❌ Lỗi: {str(e)}")
         raise e
@@ -197,19 +209,18 @@ def append_new_data_to_csv(csv_file_path: str, update_status: bool = True) -> No
 def main():
     """Function main"""
     try:
-        # Đường dẫn đến file CSV hiện có
-        csv_file_path = "./Dataset/Text_Emotion.csv"
-        
-        print(f"📁 File target: {csv_file_path}")
-        
-        # Append dữ liệu mới vào file hiện có
-        append_new_data_to_csv(
-            csv_file_path=csv_file_path, 
+        # File gốc (không hậu tố). Hệ thống sẽ tạo Text_Emotion.csv nếu chưa có;
+        # nếu đã có thì tạo Text_Emotion_1.csv, rồi _2, _3, ...
+        base_csv_path = "./Dataset/Text_Emotion.csv"
+        print(f"📁 Base file: {base_csv_path}")
+
+        export_new_data_to_new_csv(
+            base_csv_path=base_csv_path,
             update_status=True
         )
-        
+
     except Exception as e:
-        print(f"Quá trình append thất bại: {str(e)}")
+        print(f"Quá trình export thất bại: {str(e)}")
 
 if __name__ == "__main__":
     main()

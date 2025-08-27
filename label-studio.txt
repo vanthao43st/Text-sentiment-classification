@@ -1,0 +1,8 @@
+<View>
+  <Text name="text" value="$comment_text"/>
+  <Choices name="sentiment" toName="text" choice="single" showInLine="true">
+    <Choice value="0" alias="Tiêu cực"/>
+    <Choice value="1" alias="Trung tính"/>
+    <Choice value="2" alias="Tích cực"/>
+  </Choices>
+</View>
